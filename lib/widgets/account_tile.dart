@@ -1,109 +1,158 @@
-import 'package:flutter/material.dart';
+import 'dart:async';
+
 import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../models/account.dart';
 import '../services/totp.dart';
+import '../theme.dart';
 
-/// Une "carte" qui affiche un compte, son code et le temps restant.
-class AccountTile extends StatelessWidget {
+/// Une carte qui affiche un compte, son code et le temps restant.
+class AccountTile extends StatefulWidget {
+  const AccountTile({
+    super.key,
+    required this.account,
+    required this.masquerCode,
+    required this.onModifier,
+    required this.onSupprimer,
+  });
+
   final Account account;
-  final VoidCallback onDelete;
+  final bool masquerCode;
+  final VoidCallback onModifier;
+  final VoidCallback onSupprimer;
 
-  const AccountTile({super.key, required this.account, required this.onDelete});
+  @override
+  State<AccountTile> createState() => _AccountTileState();
+}
+
+class _AccountTileState extends State<AccountTile> {
+  bool _revele = false;
+  Timer? _masquerApres;
+
+  @override
+  void dispose() {
+    _masquerApres?.cancel();
+    super.dispose();
+  }
 
   /// "123456" -> "123 456" pour que ce soit plus lisible.
-  String _formatCode(String code) {
-    final half = code.length ~/ 2;
-    return '${code.substring(0, half)} ${code.substring(half)}';
+  static String formater(String code) {
+    final moitie = code.length ~/ 2;
+    return '${code.substring(0, moitie)} ${code.substring(moitie)}';
+  }
+
+  String _code({DateTime? temps}) {
+    final a = widget.account;
+    try {
+      return Totp.generate(
+        a.secret,
+        time: temps,
+        digits: a.digits,
+        period: a.period,
+        algorithm: a.algorithm,
+      );
+    } catch (_) {
+      return '-' * a.digits;
+    }
+  }
+
+  void _copier(String code) {
+    Clipboard.setData(ClipboardData(text: code));
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text('Code ${widget.account.issuer} copié'),
+          duration: const Duration(seconds: 2),
+        ),
+      );
+    // Si les codes sont masqués, on l'affiche 10 secondes.
+    if (widget.masquerCode) {
+      setState(() => _revele = true);
+      _masquerApres?.cancel();
+      _masquerApres = Timer(const Duration(seconds: 10), () {
+        if (mounted) setState(() => _revele = false);
+      });
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-
-    String code;
-    try {
-      code = Totp.generate(
-        account.secret,
-        digits: account.digits,
-        period: account.period,
-        algorithm: account.algorithm,
-      );
-    } catch (_) {
-      code = '------';
-    }
-
-    final remaining = Totp.secondsRemaining(period: account.period);
-    final bientotExpire = remaining <= 5;
-    final couleur = bientotExpire ? Colors.redAccent : theme.colorScheme.primary;
+    final a = widget.account;
+    final code = _code();
+    final reste = Totp.secondsRemaining(period: a.period);
+    final bientotExpire = reste <= 5;
+    final couleurTemps =
+        bientotExpire ? CerbereTheme.rougeVif : theme.colorScheme.primary;
+    final cache = widget.masquerCode && !_revele;
+    final couleurService = CerbereTheme.couleurPour(a.issuer);
 
     return Card(
-      color: theme.colorScheme.surface,
       margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
       child: InkWell(
         borderRadius: BorderRadius.circular(16),
-        onTap: () {
-          Clipboard.setData(ClipboardData(text: code));
-          ScaffoldMessenger.of(context)
-            ..hideCurrentSnackBar()
-            ..showSnackBar(
-              SnackBar(
-                content: Text('Code ${account.issuer} copié'),
-                duration: const Duration(seconds: 2),
-              ),
-            );
-        },
-        onLongPress: onDelete,
+        onTap: () => _copier(code),
         child: Padding(
-          padding: const EdgeInsets.all(16),
+          padding: const EdgeInsets.fromLTRB(16, 14, 4, 14),
           child: Row(
             children: [
-              // Initiale du service dans un cercle
               CircleAvatar(
                 radius: 22,
-                backgroundColor: theme.colorScheme.primary.withValues(alpha: 0.15),
+                backgroundColor: couleurService.withValues(alpha: 0.18),
                 child: Text(
-                  account.issuer.isNotEmpty ? account.issuer[0].toUpperCase() : '?',
+                  a.issuer.isNotEmpty ? a.issuer[0].toUpperCase() : '?',
                   style: TextStyle(
-                    color: theme.colorScheme.primary,
+                    color: couleurService,
                     fontWeight: FontWeight.bold,
                     fontSize: 18,
                   ),
                 ),
               ),
-              const SizedBox(width: 16),
+              const SizedBox(width: 14),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      account.issuer,
+                      a.issuer,
                       style: theme.textTheme.titleMedium
                           ?.copyWith(fontWeight: FontWeight.w600),
+                      overflow: TextOverflow.ellipsis,
                     ),
-                    if (account.name.isNotEmpty)
+                    if (a.name.isNotEmpty)
                       Text(
-                        account.name,
+                        a.name,
                         style: theme.textTheme.bodySmall
-                            ?.copyWith(color: Colors.white54),
+                            ?.copyWith(color: CerbereTheme.texteSecondaire),
                         overflow: TextOverflow.ellipsis,
                       ),
-                    const SizedBox(height: 6),
+                    const SizedBox(height: 4),
                     Text(
-                      _formatCode(code),
+                      cache ? '••• •••' : formater(code),
                       style: TextStyle(
                         fontSize: 30,
                         fontWeight: FontWeight.bold,
                         letterSpacing: 2,
                         fontFamily: 'monospace',
-                        color: bientotExpire ? Colors.redAccent : Colors.white,
+                        color: bientotExpire && !cache
+                            ? CerbereTheme.rougeVif
+                            : Colors.white,
                       ),
                     ),
+                    // Le code suivant, pour ne pas être pris de court.
+                    if (bientotExpire && !cache)
+                      Text(
+                        'Suivant : ${formater(_code(temps: DateTime.now().add(Duration(seconds: reste))))}',
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: CerbereTheme.texteSecondaire,
+                        ),
+                      ),
                   ],
                 ),
               ),
-              // Compte à rebours circulaire
               SizedBox(
                 width: 40,
                 height: 40,
@@ -111,17 +160,46 @@ class AccountTile extends StatelessWidget {
                   alignment: Alignment.center,
                   children: [
                     CircularProgressIndicator(
-                      value: remaining / account.period,
+                      value: reste / a.period,
                       strokeWidth: 4,
-                      color: couleur,
+                      color: couleurTemps,
                       backgroundColor: Colors.white12,
                     ),
                     Text(
-                      '$remaining',
-                      style: TextStyle(color: couleur, fontWeight: FontWeight.bold),
+                      '$reste',
+                      style: TextStyle(
+                        color: couleurTemps,
+                        fontWeight: FontWeight.bold,
+                      ),
                     ),
                   ],
                 ),
+              ),
+              PopupMenuButton<String>(
+                tooltip: 'Options',
+                icon: const Icon(Icons.more_vert, color: Colors.white54),
+                onSelected: (choix) {
+                  if (choix == 'modifier') widget.onModifier();
+                  if (choix == 'supprimer') widget.onSupprimer();
+                },
+                itemBuilder: (_) => const [
+                  PopupMenuItem(
+                    value: 'modifier',
+                    child: ListTile(
+                      leading: Icon(Icons.edit),
+                      title: Text('Modifier'),
+                      contentPadding: EdgeInsets.zero,
+                    ),
+                  ),
+                  PopupMenuItem(
+                    value: 'supprimer',
+                    child: ListTile(
+                      leading: Icon(Icons.delete_outline, color: CerbereTheme.rougeVif),
+                      title: Text('Supprimer'),
+                      contentPadding: EdgeInsets.zero,
+                    ),
+                  ),
+                ],
               ),
             ],
           ),

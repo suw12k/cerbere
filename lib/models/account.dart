@@ -18,6 +18,17 @@ class Account {
     this.algorithm = 'SHA1',
   });
 
+  /// Copie du compte avec un nom ou un service modifié.
+  Account copyWith({String? issuer, String? name}) => Account(
+        id: id,
+        issuer: issuer ?? this.issuer,
+        name: name ?? this.name,
+        secret: secret,
+        digits: digits,
+        period: period,
+        algorithm: algorithm,
+      );
+
   Map<String, dynamic> toJson() => {
         'id': id,
         'issuer': issuer,

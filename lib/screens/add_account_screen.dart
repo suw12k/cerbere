@@ -1,10 +1,13 @@
-import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../models/account.dart';
 import '../services/totp.dart';
+import '../theme.dart';
+import '../vault_scope.dart';
+import 'scan_screen.dart';
 
-/// Écran d'ajout d'un compte : saisie manuelle ou lien otpauth://.
-/// (Le scan de QR code arrivera dans une prochaine version.)
+/// Écran d'ajout d'un compte : QR code, clé secrète ou lien otpauth://.
 class AddAccountScreen extends StatefulWidget {
   const AddAccountScreen({super.key});
 
@@ -19,6 +22,13 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
   final _secretCtrl = TextEditingController();
   final _uriCtrl = TextEditingController();
   int _digits = 6;
+  bool _secretVisible = false;
+
+  /// Le scan marche sur Android, iPhone et dans le navigateur.
+  bool get _scanDisponible =>
+      kIsWeb ||
+      defaultTargetPlatform == TargetPlatform.android ||
+      defaultTargetPlatform == TargetPlatform.iOS;
 
   @override
   void dispose() {
@@ -29,31 +39,74 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
     super.dispose();
   }
 
-  void _saveManual() {
+  void _erreur(String message) {
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  /// Vérifie le compte puis le renvoie à l'écran principal.
+  void _valider(Account compte) {
+    if (!Totp.isValidSecret(compte.secret)) {
+      _erreur('La clé secrète est invalide.');
+      return;
+    }
+    if (VaultScope.read(context).existeDeja(compte.secret)) {
+      _erreur('Ce compte est déjà dans Cerbère.');
+      return;
+    }
+    Navigator.pop(context, compte);
+  }
+
+  Future<void> _scanner() async {
+    final texte = await Navigator.push<String>(
+      context,
+      MaterialPageRoute(builder: (_) => const ScanScreen()),
+    );
+    if (texte == null || !mounted) return;
+    _depuisLien(texte);
+  }
+
+  void _depuisLien(String texte) {
+    try {
+      _valider(Account.fromOtpAuthUri(texte));
+    } on FormatException catch (e) {
+      _erreur(e.message);
+    }
+  }
+
+  void _depuisFormulaire() {
     if (!_formKey.currentState!.validate()) return;
-    final account = Account(
+    _valider(Account(
       id: DateTime.now().microsecondsSinceEpoch.toString(),
       issuer: _issuerCtrl.text.trim(),
       name: _nameCtrl.text.trim(),
       secret: _secretCtrl.text.replaceAll(' ', '').toUpperCase(),
       digits: _digits,
-    );
-    Navigator.pop(context, account);
+    ));
   }
 
-  void _saveFromUri() {
-    try {
-      final account = Account.fromOtpAuthUri(_uriCtrl.text);
-      if (!Totp.isValidSecret(account.secret)) {
-        throw const FormatException('La clé secrète du lien est invalide.');
-      }
-      Navigator.pop(context, account);
-    } on FormatException catch (e) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(e.message)),
+  Widget _titre(String texte) => Padding(
+        padding: const EdgeInsets.only(bottom: 12),
+        child: Text(
+          texte,
+          style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+        ),
       );
-    }
-  }
+
+  Widget _separateur() => const Padding(
+        padding: EdgeInsets.symmetric(vertical: 24),
+        child: Row(
+          children: [
+            Expanded(child: Divider()),
+            Padding(
+              padding: EdgeInsets.symmetric(horizontal: 12),
+              child: Text('OU', style: TextStyle(color: CerbereTheme.texteSecondaire)),
+            ),
+            Expanded(child: Divider()),
+          ],
+        ),
+      );
 
   @override
   Widget build(BuildContext context) {
@@ -63,16 +116,28 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
         child: ListView(
           padding: const EdgeInsets.all(20),
           children: [
-            // --- Option 1 : saisie manuelle ---
-            const Text(
-              'Saisie manuelle',
-              style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-            ),
-            const SizedBox(height: 4),
+            // --- Option 1 : QR code ---
+            if (_scanDisponible) ...[
+              SizedBox(
+                height: 56,
+                child: FilledButton.icon(
+                  onPressed: _scanner,
+                  icon: const Icon(Icons.qr_code_scanner),
+                  label: const Text(
+                    'Scanner un QR code',
+                    style: TextStyle(fontSize: 16),
+                  ),
+                ),
+              ),
+              _separateur(),
+            ],
+
+            // --- Option 2 : saisie manuelle ---
+            _titre('Saisir la clé secrète'),
             const Text(
               'Sur le site, choisis « Je ne peux pas scanner le QR code » '
-              'pour afficher la clé secrète.',
-              style: TextStyle(color: Colors.white54),
+              'pour afficher la clé.',
+              style: TextStyle(color: CerbereTheme.texteSecondaire),
             ),
             const SizedBox(height: 16),
             Form(
@@ -84,8 +149,8 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
                     decoration: const InputDecoration(
                       labelText: 'Service (ex : Discord)',
                       prefixIcon: Icon(Icons.apps),
-                      border: OutlineInputBorder(),
                     ),
+                    textInputAction: TextInputAction.next,
                     validator: (v) => (v == null || v.trim().isEmpty)
                         ? 'Indique le nom du service'
                         : null,
@@ -94,18 +159,25 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
                   TextFormField(
                     controller: _nameCtrl,
                     decoration: const InputDecoration(
-                      labelText: 'Compte (ex : ton e-mail) – facultatif',
-                      prefixIcon: Icon(Icons.person),
-                      border: OutlineInputBorder(),
+                      labelText: 'Compte (ex : ton e-mail), facultatif',
+                      prefixIcon: Icon(Icons.person_outline),
                     ),
+                    textInputAction: TextInputAction.next,
                   ),
                   const SizedBox(height: 12),
                   TextFormField(
                     controller: _secretCtrl,
-                    decoration: const InputDecoration(
+                    obscureText: !_secretVisible,
+                    decoration: InputDecoration(
                       labelText: 'Clé secrète',
-                      prefixIcon: Icon(Icons.key),
-                      border: OutlineInputBorder(),
+                      prefixIcon: const Icon(Icons.key),
+                      suffixIcon: IconButton(
+                        icon: Icon(_secretVisible
+                            ? Icons.visibility_off
+                            : Icons.visibility),
+                        onPressed: () =>
+                            setState(() => _secretVisible = !_secretVisible),
+                      ),
                     ),
                     autocorrect: false,
                     enableSuggestions: false,
@@ -118,8 +190,7 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
                     initialValue: _digits,
                     decoration: const InputDecoration(
                       labelText: 'Nombre de chiffres',
-                      prefixIcon: Icon(Icons.pin),
-                      border: OutlineInputBorder(),
+                      prefixIcon: Icon(Icons.pin_outlined),
                     ),
                     items: const [
                       DropdownMenuItem(value: 6, child: Text('6 chiffres (standard)')),
@@ -130,8 +201,8 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
                   const SizedBox(height: 16),
                   SizedBox(
                     width: double.infinity,
-                    child: FilledButton.icon(
-                      onPressed: _saveManual,
+                    child: OutlinedButton.icon(
+                      onPressed: _depuisFormulaire,
                       icon: const Icon(Icons.check),
                       label: const Text('Ajouter le compte'),
                     ),
@@ -140,41 +211,25 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
               ),
             ),
 
-            const Padding(
-              padding: EdgeInsets.symmetric(vertical: 24),
-              child: Row(
-                children: [
-                  Expanded(child: Divider()),
-                  Padding(
-                    padding: EdgeInsets.symmetric(horizontal: 12),
-                    child: Text('OU', style: TextStyle(color: Colors.white54)),
-                  ),
-                  Expanded(child: Divider()),
-                ],
-              ),
-            ),
+            _separateur(),
 
-            // --- Option 2 : lien otpauth:// ---
-            const Text(
-              'Coller un lien otpauth://',
-              style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-            ),
-            const SizedBox(height: 12),
+            // --- Option 3 : lien otpauth:// ---
+            _titre('Coller un lien otpauth://'),
             TextField(
               controller: _uriCtrl,
               decoration: const InputDecoration(
                 hintText: 'otpauth://totp/Service:compte?secret=...',
                 prefixIcon: Icon(Icons.link),
-                border: OutlineInputBorder(),
               ),
               autocorrect: false,
               maxLines: 2,
+              minLines: 1,
             ),
             const SizedBox(height: 12),
             SizedBox(
               width: double.infinity,
               child: OutlinedButton.icon(
-                onPressed: _saveFromUri,
+                onPressed: () => _depuisLien(_uriCtrl.text),
                 icon: const Icon(Icons.download),
                 label: const Text('Importer depuis le lien'),
               ),
